@@ -479,7 +479,7 @@ func newPickerController(cfg config, workspaces []workspace) (*pickerController,
 		End().
 		End().
 		Static("picker-notice", "").Foreground("$yellow").
-		Static("picker-footer", "n new  Enter/o open  a actions  d/x delete  r refresh  Tab focus  Esc/q quit").Foreground("$gray").
+		Static("picker-footer", "n new/open  Enter/o open  a actions  d/x delete  r refresh  Tab focus  Esc/q quit").Foreground("$gray").
 		End()
 
 	ui := builder.Build()
@@ -510,7 +510,7 @@ func newPickerController(cfg config, workspaces []workspace) (*pickerController,
 	})
 	z.OnKey(controller.list, controller.handleListKey)
 	z.Find(ui, "picker-new").On(z.EvtActivate, func(_ z.Widget, _ z.Event, _ ...any) bool {
-		controller.createWorkspace("")
+		controller.createWorkspace()
 		return true
 	})
 	z.Find(ui, "picker-open").On(z.EvtActivate, func(_ z.Widget, _ z.Event, _ ...any) bool {
@@ -529,13 +529,16 @@ func newPickerController(cfg config, workspaces []workspace) (*pickerController,
 		controller.cancel()
 		return true
 	})
-	// Bind Escape to the main layer so it works from any picker control
-	// without overriding the dialogs' own Escape handlers.
+	// Main-layer shortcuts work from any picker control without affecting dialogs.
 	z.OnKey(z.Find(ui, "picker-root"), func(_ z.Widget, ev *tcell.EventKey) bool {
-		if ev.Key() != tcell.KeyEscape {
+		switch {
+		case ev.Key() == tcell.KeyEscape:
+			controller.cancel()
+		case isNewKey(ev):
+			controller.createWorkspace()
+		default:
 			return false
 		}
-		controller.cancel()
 		return true
 	})
 
@@ -565,9 +568,6 @@ func (c *pickerController) handleListKey(_ z.Widget, ev *tcell.EventKey) bool {
 	switch {
 	case isOpenKey(ev):
 		c.openWorkspace(c.list.Selected())
-		return true
-	case isNewKey(ev):
-		c.createWorkspace("")
 		return true
 	case isActionKey(ev):
 		c.openActionsDialog()
@@ -607,35 +607,16 @@ func (c *pickerController) openWorkspace(index int) {
 	c.ui.Quit()
 }
 
-func (c *pickerController) createWorkspace(baseRef string) {
-	c.setNotice(fmt.Sprintf("creating next workspace from %s...", createBaseLabel(baseRef)))
-	path, err := newCommand(c.cfg, baseRef)
+func (c *pickerController) createWorkspace() {
+	path, err := newCommand(c.cfg, "")
 	if err != nil {
-		c.setNotice(fmt.Sprintf("create failed: %s", truncateWithDots(err.Error(), 72)))
+		message := strings.Join(strings.Fields(err.Error()), " ")
+		c.setNotice(fmt.Sprintf("create failed: %s", truncateWithDots(message, 72)))
 		return
 	}
 
-	refreshed, err := collectWorkspaces(c.cfg)
-	if err != nil {
-		c.setNotice(fmt.Sprintf("created %s; refresh failed: %s", filepath.Base(path), truncateWithDots(err.Error(), 48)))
-		return
-	}
-
-	c.workspaces = refreshed
-	c.current = detectCurrentWorkspaceIndex(refreshed)
-	c.list.SetItems(workspaceLines(refreshed, c.current))
-	c.refreshMeta()
-
-	selectedIndex := 0
-	for i, ws := range refreshed {
-		if ws.Path == path {
-			selectedIndex = i
-			break
-		}
-	}
-	c.list.Select(selectedIndex)
-	c.updateSelection(selectedIndex)
-	c.setNotice(fmt.Sprintf("created %s", filepath.Base(path)))
+	c.selected = path
+	c.ui.Quit()
 }
 
 func (c *pickerController) refreshMeta() {
@@ -961,13 +942,6 @@ func currentWorkspaceLabel(current bool) string {
 		return "selected workspace contains current shell"
 	}
 	return "selected workspace is not current shell"
-}
-
-func createBaseLabel(baseRef string) string {
-	if baseRef == "" {
-		return "origin/main"
-	}
-	return baseRef
 }
 
 func isOpenKey(ev *tcell.EventKey) bool {

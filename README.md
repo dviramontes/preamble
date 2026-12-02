@@ -82,6 +82,8 @@ pre setup
 ```
 
 Run `pre setup --install` to install it so commands like `pre 08` navigate correctly.
+In the picker, press `n` to create a worktree and switch to it. Without the
+wrapper, `pre` prints the new worktree path instead of changing directories.
 
 ## Configuration
 

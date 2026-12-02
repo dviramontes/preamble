@@ -201,9 +201,14 @@ func CreateNext(cfg Config, rawRef string) (string, error) {
 	}
 
 	cmd := exec.Command("git", "-C", baseRepoPath, "worktree", "add", newPath, baseRef)
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
+	// Git must not write directly to the terminal while the picker owns it.
+	if _, err := cmd.Output(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if message := strings.TrimSpace(string(exitErr.Stderr)); message != "" {
+				return "", errors.New(message)
+			}
+		}
 		return "", err
 	}
 

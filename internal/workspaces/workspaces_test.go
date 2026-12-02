@@ -226,6 +226,17 @@ func TestCreateNextSkipsOccupiedPath(t *testing.T) {
 	}
 }
 
+func TestCreateNextReportsGitCheckoutFailure(t *testing.T) {
+	cfg, repo := newTestProject(t)
+	runGit(t, repo, "branch", "-m", "checked-out")
+	cfg.DefaultRef = "checked-out"
+
+	_, err := CreateNext(cfg, "")
+	if err == nil || !strings.Contains(err.Error(), "already") || !strings.Contains(err.Error(), "checked-out") {
+		t.Fatalf("CreateNext() error = %v, want Git's checked-out branch error", err)
+	}
+}
+
 func TestCreateNextReportsMissingDefaultRef(t *testing.T) {
 	cfg, _ := newTestProject(t)
 	cfg.DefaultRef = "origin/missing"

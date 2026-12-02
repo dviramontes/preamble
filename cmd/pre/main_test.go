@@ -55,7 +55,7 @@ func TestPickerEscape(t *testing.T) {
 	}
 }
 
-func TestEmptyPickerCanCreateFirstWorkspace(t *testing.T) {
+func TestPickerNewSelectsCreatedWorkspace(t *testing.T) {
 	cfg := config{Root: t.TempDir(), Project: "project", DefaultRef: "HEAD"}
 	repo := filepath.Join(cfg.Root, cfg.Project)
 	for _, args := range [][]string{
@@ -76,9 +76,22 @@ func TestEmptyPickerCanCreateFirstWorkspace(t *testing.T) {
 	}
 	picker.ui.Focus(picker.list)
 	picker.ui.Handle(tcell.NewEventKey(tcell.KeyRune, "n", tcell.ModNone))
-	ws, _, ok := picker.currentWorkspace()
-	if !ok || ws.Name != "project-01" {
-		t.Fatalf("selected workspace = %q, want project-01", ws.Name)
+	if want := filepath.Join(cfg.Root, "project-01"); picker.selected != want || picker.cancelled {
+		t.Fatalf("selected path = %q, want %q", picker.selected, want)
+	}
+
+	items, err := collectWorkspaces(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	picker, err = newPickerController(cfg, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	picker.ui.Focus(z.Find(picker.ui, "picker-open"))
+	picker.ui.Handle(tcell.NewEventKey(tcell.KeyRune, "n", tcell.ModNone))
+	if want := filepath.Join(cfg.Root, "project-02"); picker.selected != want || picker.cancelled {
+		t.Fatalf("selected path from button focus = %q, want %q", picker.selected, want)
 	}
 }
 
