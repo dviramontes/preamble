@@ -60,6 +60,9 @@ func TestNormalizeTarget(t *testing.T) {
 		{name: "single digit", project: "project", target: "8", want: "project-08"},
 		{name: "two digits", project: "project", target: "08", want: "project-08"},
 		{name: "full name", project: "project", target: "project-08", want: "project-08"},
+		{name: "three digits", project: "project", target: "100", want: "project-100"},
+		{name: "three digit full name", project: "project", target: "project-100", want: "project-100"},
+		{name: "noncanonical padding", project: "project", target: "008", wantErr: true},
 		{name: "bad prefix", project: "project", target: "foo-08", wantErr: true},
 		{name: "bad text", project: "project", target: "abc", wantErr: true},
 	}
@@ -84,24 +87,34 @@ func TestNormalizeTarget(t *testing.T) {
 	}
 }
 
-func TestCollectSortsMatchingWorkspaces(t *testing.T) {
-	root := t.TempDir()
-	for _, name := range []string{"project-10", "project-02", "project-01", "skip-me"} {
-		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
-			t.Fatalf("mkdir %q: %v", name, err)
-		}
+func TestCollectSortsOnlyRegisteredNumberedSiblings(t *testing.T) {
+	cfg, repo := newTestProject(t)
+	root := cfg.Root
+	if err := os.Mkdir(filepath.Join(root, "project-03"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"project-100", "project-10", "project-02", "project-01", "skip-me"} {
+		runGit(t, repo, "worktree", "add", "--detach", filepath.Join(root, name), "HEAD")
+	}
+	runGit(t, repo, "worktree", "add", "--detach", filepath.Join(t.TempDir(), "project-01"), "HEAD")
+	runGit(t, repo, "worktree", "add", "--detach", filepath.Join(root, "project-04"), "HEAD")
+	if err := os.RemoveAll(filepath.Join(root, "project-04")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "project-04"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 
-	items, err := Collect(Config{Root: root, Project: "project"})
+	items, err := Collect(cfg)
 	if err != nil {
 		t.Fatalf("Collect unexpected error: %v", err)
 	}
 
-	if len(items) != 3 {
-		t.Fatalf("Collect length = %d, want 3", len(items))
+	want := []string{"project-01", "project-02", "project-10", "project-100"}
+	if len(items) != len(want) {
+		t.Fatalf("Collect = %v, want %v", items, want)
 	}
 
-	want := []string{"project-01", "project-02", "project-10"}
 	for i, name := range want {
 		if items[i].Name != name {
 			t.Fatalf("Collect[%d].Name = %q, want %q", i, items[i].Name, name)
@@ -123,7 +136,7 @@ HEAD 3333333333333333333333333333333333333333
 detached
 `
 
-	items := parseWorktreeList("project", output)
+	items := parseWorktreeList("project", strings.ReplaceAll(output, "\n", "\x00"))
 
 	if len(items) != 3 {
 		t.Fatalf("parseWorktreeList length = %d, want 3", len(items))
@@ -165,19 +178,12 @@ func TestHasChanges(t *testing.T) {
 }
 
 func TestCreateNextAndRemove(t *testing.T) {
-	root := t.TempDir()
-	repo := filepath.Join(root, "project")
-	if err := os.Mkdir(repo, 0o755); err != nil {
-		t.Fatalf("mkdir repo: %v", err)
-	}
-	initTestRepository(t, repo)
-
-	cfg := Config{Root: root, Project: "project", DefaultRef: "HEAD"}
+	cfg, _ := newTestProject(t)
 	workspacePath, err := CreateNext(cfg, "")
 	if err != nil {
 		t.Fatalf("CreateNext() unexpected error: %v", err)
 	}
-	if workspacePath != filepath.Join(root, "project-01") {
+	if workspacePath != filepath.Join(cfg.Root, "project-01") {
 		t.Fatalf("CreateNext() path = %q, want project-01", workspacePath)
 	}
 
@@ -193,18 +199,51 @@ func TestCreateNextAndRemove(t *testing.T) {
 	}
 }
 
-func TestCreateNextReportsMissingDefaultRef(t *testing.T) {
-	root := t.TempDir()
-	repo := filepath.Join(root, "project")
-	if err := os.Mkdir(repo, 0o755); err != nil {
-		t.Fatalf("mkdir repo: %v", err)
+func TestCreateNextCrossesTwoDigitBoundary(t *testing.T) {
+	cfg, repo := newTestProject(t)
+	runGit(t, repo, "worktree", "add", "--detach", filepath.Join(cfg.Root, "project-99"), "HEAD")
+	if path, err := CreateNext(cfg, ""); err != nil || path != filepath.Join(cfg.Root, "project-100") {
+		t.Fatalf("CreateNext() = %q, %v; want project-100", path, err)
 	}
-	initTestRepository(t, repo)
+	if path, err := SwitchPath(cfg, "100"); err != nil || path != filepath.Join(cfg.Root, "project-100") {
+		t.Fatalf("SwitchPath(100) = %q, %v; want project-100", path, err)
+	}
+	if path, err := CreateNext(cfg, ""); err != nil || path != filepath.Join(cfg.Root, "project-101") {
+		t.Fatalf("CreateNext() = %q, %v; want project-101", path, err)
+	}
+	if _, err := Remove(cfg, "100", false); err != nil {
+		t.Fatalf("Remove(100): %v", err)
+	}
+}
 
-	_, err := CreateNext(Config{Root: root, Project: "project", DefaultRef: "origin/missing"}, "")
+func TestCreateNextSkipsOccupiedPath(t *testing.T) {
+	cfg, _ := newTestProject(t)
+	if err := os.Mkdir(filepath.Join(cfg.Root, "project-01"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := CreateNext(cfg, ""); err != nil || path != filepath.Join(cfg.Root, "project-02") {
+		t.Fatalf("CreateNext() = %q, %v; want project-02", path, err)
+	}
+}
+
+func TestCreateNextReportsMissingDefaultRef(t *testing.T) {
+	cfg, _ := newTestProject(t)
+	cfg.DefaultRef = "origin/missing"
+	_, err := CreateNext(cfg, "")
 	if err == nil || !strings.Contains(err.Error(), "base ref not found: origin/missing") {
 		t.Fatalf("CreateNext() error = %v, want missing ref error", err)
 	}
+}
+
+func newTestProject(t *testing.T) (Config, string) {
+	t.Helper()
+	cfg := Config{Root: t.TempDir(), Project: "project", DefaultRef: "HEAD"}
+	repo := filepath.Join(cfg.Root, cfg.Project)
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepository(t, repo)
+	return cfg, repo
 }
 
 func newTestRepository(t *testing.T) string {

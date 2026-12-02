@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,6 +52,33 @@ func TestPickerEscape(t *testing.T) {
 				t.Fatal("Escape should dismiss only the dialog")
 			}
 		})
+	}
+}
+
+func TestEmptyPickerCanCreateFirstWorkspace(t *testing.T) {
+	cfg := config{Root: t.TempDir(), Project: "project", DefaultRef: "HEAD"}
+	repo := filepath.Join(cfg.Root, cfg.Project)
+	for _, args := range [][]string{
+		{"init", "-q", repo},
+		{"-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "initial"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	picker, err := newPickerController(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := picker.currentWorkspace(); ok {
+		t.Fatal("empty picker should not have a selection")
+	}
+	picker.ui.Focus(picker.list)
+	picker.ui.Handle(tcell.NewEventKey(tcell.KeyRune, "n", tcell.ModNone))
+	ws, _, ok := picker.currentWorkspace()
+	if !ok || ws.Name != "project-01" {
+		t.Fatalf("selected workspace = %q, want project-01", ws.Name)
 	}
 }
 

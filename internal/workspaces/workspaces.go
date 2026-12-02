@@ -3,10 +3,10 @@ package workspaces
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +25,8 @@ type Workspace struct {
 	Log    string
 	Dirty  bool
 	Num    int
+
+	prunable bool
 }
 
 func LoadConfig() (Config, error) {
@@ -53,59 +55,75 @@ func LoadConfig() (Config, error) {
 }
 
 func Collect(cfg Config) ([]Workspace, error) {
-	stat, err := os.Stat(cfg.Root)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("workspace root not found: %s", cfg.Root)
-		}
-		return nil, err
-	}
-	if !stat.IsDir() {
-		return nil, fmt.Errorf("workspace root is not a directory: %s", cfg.Root)
-	}
-
-	entries, err := os.ReadDir(cfg.Root)
+	items, err := managedWorktrees(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	pattern := regexp.MustCompile("^" + regexp.QuoteMeta(cfg.Project) + `-(\d{2})$`)
 	var result []Workspace
-
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	for _, ws := range items {
+		// Git may retain a registration after the worktree has been deleted.
+		if ws.prunable {
 			continue
 		}
-
-		matches := pattern.FindStringSubmatch(entry.Name())
-		if len(matches) != 2 {
+		stat, err := os.Stat(ws.Path)
+		if os.IsNotExist(err) || (err == nil && !stat.IsDir()) {
 			continue
 		}
-
-		num, err := strconv.Atoi(matches[1])
 		if err != nil {
-			continue
+			return nil, err
 		}
-
-		path := filepath.Join(cfg.Root, entry.Name())
-		result = append(result, Workspace{
-			Name:   entry.Name(),
-			Path:   path,
-			Branch: branchOrSHA(path),
-			Log:    lastCommitLine(path),
-			Dirty:  hasChanges(path),
-			Num:    num,
-		})
+		ws.Branch = branchOrSHA(ws.Path)
+		ws.Log = lastCommitLine(ws.Path)
+		ws.Dirty = hasChanges(ws.Path)
+		result = append(result, ws)
 	}
 
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].Num < result[j].Num
 	})
-
 	return result, nil
 }
 
+func managedWorktrees(cfg Config) ([]Workspace, error) {
+	items, err := readWorktrees(cfg)
+	if err != nil {
+		return nil, err
+	}
+	root, err := filepath.Abs(cfg.Root)
+	if err != nil {
+		return nil, err
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+
+	var managed []Workspace
+	for _, ws := range items {
+		parent := filepath.Dir(ws.Path)
+		if _, ok := workspaceNum(cfg.Project, ws.Name); !ok || (parent != root && parent != realRoot) {
+			continue
+		}
+		ws.Path = filepath.Join(root, ws.Name)
+		managed = append(managed, ws)
+	}
+	return managed, nil
+}
+
 func List(cfg Config) ([]Workspace, error) {
+	items, err := readWorktrees(cfg)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].Log = lastCommitLine(items[i].Path)
+		items[i].Dirty = hasChanges(items[i].Path)
+	}
+	return items, nil
+}
+
+func readWorktrees(cfg Config) ([]Workspace, error) {
 	baseRepoPath := filepath.Join(cfg.Root, cfg.Project)
 	stat, err := os.Stat(baseRepoPath)
 	if err != nil {
@@ -118,7 +136,7 @@ func List(cfg Config) ([]Workspace, error) {
 		return nil, fmt.Errorf("base repo path is not a directory: %s", baseRepoPath)
 	}
 
-	cmd := exec.Command("git", "-C", baseRepoPath, "worktree", "list", "--porcelain")
+	cmd := exec.Command("git", "-C", baseRepoPath, "worktree", "list", "--porcelain", "-z")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
@@ -148,36 +166,35 @@ func SwitchPath(cfg Config, target string) (string, error) {
 }
 
 func CreateNext(cfg Config, rawRef string) (string, error) {
-	baseRepoPath := filepath.Join(cfg.Root, cfg.Project)
-	stat, err := os.Stat(baseRepoPath)
+	items, err := managedWorktrees(cfg)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return "", fmt.Errorf("base repo not found: %s", baseRepoPath)
-		}
 		return "", err
 	}
-	if !stat.IsDir() {
-		return "", fmt.Errorf("base repo path is not a directory: %s", baseRepoPath)
-	}
-
-	items, err := Collect(cfg)
+	root, err := filepath.Abs(cfg.Root)
 	if err != nil {
 		return "", err
 	}
 
-	next := 1
+	last := 0
 	for _, ws := range items {
-		if ws.Num >= next {
-			next = ws.Num + 1
+		last = max(last, ws.Num)
+	}
+
+	var newPath string
+	for {
+		if last == math.MaxInt {
+			return "", errors.New("no workspace numbers available")
+		}
+		last++
+		newPath = filepath.Join(root, fmt.Sprintf("%s-%02d", cfg.Project, last))
+		if _, err := os.Lstat(newPath); os.IsNotExist(err) {
+			break
+		} else if err != nil {
+			return "", err
 		}
 	}
 
-	newName := fmt.Sprintf("%s-%02d", cfg.Project, next)
-	newPath := filepath.Join(cfg.Root, newName)
-	if _, err := os.Stat(newPath); err == nil {
-		return "", fmt.Errorf("workspace already exists: %s", newPath)
-	}
-
+	baseRepoPath := filepath.Join(root, cfg.Project)
 	baseRef := resolveBaseRef(baseRepoPath, rawRef, cfg.DefaultRef)
 	if err := verifyRefExists(baseRepoPath, baseRef); err != nil {
 		return "", err
@@ -268,20 +285,17 @@ func resolveBaseRef(repoPath, rawRef, configuredDefault string) string {
 }
 
 func NormalizeTarget(project, target string) (string, error) {
-	if len(target) == 1 && target[0] >= '0' && target[0] <= '9' {
-		return fmt.Sprintf("%s-0%s", project, target), nil
+	name := target
+	if target != "" && isAllDigits(target) {
+		if len(target) == 1 {
+			target = "0" + target
+		}
+		name = project + "-" + target
 	}
-
-	if len(target) == 2 && isAllDigits(target) {
-		return fmt.Sprintf("%s-%s", project, target), nil
+	if _, ok := workspaceNum(project, name); ok {
+		return name, nil
 	}
-
-	pattern := regexp.MustCompile("^" + regexp.QuoteMeta(project) + `-(\d{2})$`)
-	if pattern.MatchString(target) {
-		return target, nil
-	}
-
-	return "", fmt.Errorf("expected 1-2 digits or %s-XX", project)
+	return "", fmt.Errorf("expected a workspace number or a name like %s-08", project)
 }
 
 func verifyRefExists(repoPath, ref string) error {
@@ -338,14 +352,12 @@ func parseWorktreeList(project string, output string) []Workspace {
 			return
 		}
 		current.Name = filepath.Base(current.Path)
-		current.Log = lastCommitLine(current.Path)
-		current.Dirty = hasChanges(current.Path)
-		current.Num = workspaceNum(project, current.Name)
+		current.Num, _ = workspaceNum(project, current.Name)
 		result = append(result, current)
 		current = Workspace{}
 	}
 
-	for _, line := range strings.Split(output, "\n") {
+	for _, line := range strings.Split(output, "\x00") {
 		if line == "" {
 			flush()
 			continue
@@ -366,6 +378,8 @@ func parseWorktreeList(project string, output string) []Workspace {
 			}
 		case "branch":
 			current.Branch = shortBranchName(value)
+		case "prunable":
+			current.prunable = true
 		}
 	}
 	flush()
@@ -379,18 +393,16 @@ func shortBranchName(ref string) string {
 	return ref
 }
 
-func workspaceNum(project, name string) int {
-	prefix := project + "-"
-	if !strings.HasPrefix(name, prefix) {
-		return 0
+func workspaceNum(project, name string) (int, bool) {
+	suffix, ok := strings.CutPrefix(name, project+"-")
+	if !ok {
+		return 0, false
 	}
-
-	num, err := strconv.Atoi(strings.TrimPrefix(name, prefix))
-	if err != nil {
-		return 0
+	num, err := strconv.Atoi(suffix)
+	if err != nil || num < 0 || fmt.Sprintf("%02d", num) != suffix {
+		return 0, false
 	}
-
-	return num
+	return num, true
 }
 
 func isAllDigits(s string) bool {
