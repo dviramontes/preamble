@@ -6,7 +6,53 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gdamore/tcell/v3"
+	z "github.com/tekugo/zeichenwerk"
 )
+
+func TestPickerEscape(t *testing.T) {
+	esc := tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone)
+	newPicker := func(t *testing.T) *pickerController {
+		t.Helper()
+		picker, err := newPickerController(config{}, []workspace{{Name: "project-01", Path: t.TempDir()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return picker
+	}
+
+	for _, id := range []string{"picker-list", "picker-open"} {
+		t.Run(id, func(t *testing.T) {
+			picker := newPicker(t)
+			picker.ui.Focus(z.Find(picker.ui, id))
+			picker.ui.Handle(esc)
+			if !picker.cancelled || picker.selected != "" {
+				t.Fatal("Escape should cancel the picker without selecting a workspace")
+			}
+		})
+	}
+
+	for _, dialog := range []struct {
+		name string
+		open func(*pickerController)
+	}{
+		{"actions", (*pickerController).openActionsDialog},
+		{"delete", (*pickerController).openDeleteDialog},
+	} {
+		t.Run(dialog.name, func(t *testing.T) {
+			picker := newPicker(t)
+			dialog.open(picker)
+			if got := len(picker.ui.Children()); got != 2 {
+				t.Fatalf("expected two layers with dialog open, got %d", got)
+			}
+			picker.ui.Handle(esc)
+			if len(picker.ui.Children()) != 1 || picker.cancelled || picker.selected != "" {
+				t.Fatal("Escape should dismiss only the dialog")
+			}
+		})
+	}
+}
 
 func TestParseRemoveArgs(t *testing.T) {
 	tests := []struct {

@@ -441,7 +441,6 @@ type pickerController struct {
 	commit     *z.Static
 	cwd        *z.Static
 	notice     *z.Static
-	footer     *z.Static
 	workspaces []workspace
 	current    int
 	deleting   bool
@@ -486,7 +485,7 @@ func newPickerController(cfg config, workspaces []workspace) (*pickerController,
 		End().
 		End().
 		Static("picker-notice", "").Foreground("$yellow").
-		Static("picker-footer", "n new  Enter/o open  a actions  d/x delete  r refresh  Tab move focus  q quit").Foreground("$gray").
+		Static("picker-footer", "n new  Enter/o open  a actions  d/x delete  r refresh  Tab focus  Esc/q quit").Foreground("$gray").
 		End()
 
 	ui := builder.Build()
@@ -503,7 +502,6 @@ func newPickerController(cfg config, workspaces []workspace) (*pickerController,
 		commit:     z.Find(ui, "picker-commit").(*z.Static),
 		cwd:        z.Find(ui, "picker-cwd").(*z.Static),
 		notice:     z.Find(ui, "picker-notice").(*z.Static),
-		footer:     z.Find(ui, "picker-footer").(*z.Static),
 		workspaces: workspaces,
 		current:    currentIndex,
 	}
@@ -534,8 +532,16 @@ func newPickerController(cfg config, workspaces []workspace) (*pickerController,
 		return true
 	})
 	z.Find(ui, "picker-quit").On(z.EvtActivate, func(_ z.Widget, _ z.Event, _ ...any) bool {
-		controller.cancelled = true
-		controller.ui.Quit()
+		controller.cancel()
+		return true
+	})
+	// Bind Escape to the main layer so it works from any picker control
+	// without overriding the dialogs' own Escape handlers.
+	z.OnKey(z.Find(ui, "picker-root"), func(_ z.Widget, ev *tcell.EventKey) bool {
+		if ev.Key() != tcell.KeyEscape {
+			return false
+		}
+		controller.cancel()
 		return true
 	})
 
@@ -590,6 +596,11 @@ func (c *pickerController) currentWorkspace() (workspace, int, bool) {
 		return workspace{}, -1, false
 	}
 	return c.workspaces[index], index, true
+}
+
+func (c *pickerController) cancel() {
+	c.cancelled = true
+	c.ui.Quit()
 }
 
 func (c *pickerController) openWorkspace(index int) {
@@ -980,7 +991,6 @@ func (c *pickerController) updateSelection(index int) {
 		setStaticText(c.branch, "branch: -")
 		setStaticText(c.commit, "commit: -")
 		setStaticText(c.cwd, "cwd: -")
-		setStaticText(c.footer, "n new  Enter/o open  a actions  d/x delete  r refresh  Tab move focus  q quit")
 		return
 	}
 
@@ -998,7 +1008,6 @@ func (c *pickerController) updateSelection(index int) {
 	setStaticText(c.branch, fmt.Sprintf("branch: %s", truncateWithDots(fallbackWorkspaceBranch(ws), 68)))
 	setStaticText(c.commit, fmt.Sprintf("commit: %s", truncateWithDots(fallbackWorkspaceLog(ws), 68)))
 	setStaticText(c.cwd, fmt.Sprintf("cwd: %s", currentWorkspaceLabel(index == c.current)))
-	setStaticText(c.footer, "n new  Enter/o open  a actions  d/x delete  r refresh  Tab move focus  q quit")
 }
 
 func (c *pickerController) setNotice(message string) {
